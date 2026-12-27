@@ -58,7 +58,7 @@ end
 -- Callback to signal the server that a player is trying to enter a vehicle interior
 local function onPlayerEnterInterior(player)
     if not RVInterior.isInteriorMapSelected() then
-        player:Say(getText("UI_rvInteriorMapNotSelected"))
+        player:Say(getText(RVInteriorBasementMap and "UI_rvInteriorBasementMapMissing" or "UI_rvInteriorMapNotSelected"))
         return
     end
     -- Turns out you can exit a vehicle while still interacting with the radial menu, so re-check validity.
@@ -296,7 +296,7 @@ serverCommandHandlers.serverLegacyRoomsPending = function(player)
 end
 
 serverCommandHandlers.serverInteriorMapMissing = function(player)
-    player:Say(getText("UI_rvInteriorMapNotSelected"))
+    player:Say(getText(RVInteriorBasementMap and "UI_rvInteriorBasementMapMissing" or "UI_rvInteriorMapNotSelected"))
 end
 
 -- A seat container can outlive its streamed-out VehiclePart during teleportation.
@@ -360,7 +360,7 @@ local entryCleanups = {}
 --- Handle the player entering a vehicle interior
 serverCommandHandlers.serverEnterInterior = function(player, arguments)
     if not RVInterior.isInteriorMapSelected() then
-        player:Say(getText("UI_rvInteriorMapNotSelected"))
+        player:Say(getText(RVInteriorBasementMap and "UI_rvInteriorBasementMapMissing" or "UI_rvInteriorMapNotSelected"))
         return
     end
     local pending = pendingEntries[player]
@@ -457,6 +457,38 @@ local function safeExteriorPoint(x, y, z)
     return square and square:getFloor() and square:isFree(false)
 end
 
+local rearExitNeighbors = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}}
+
+local function safeTrailerSquare(square)
+    return square:getFloor() and square:isFree(false) and
+        not square:has(IsoFlagType.water) and not square:isVehicleIntersecting()
+end
+
+local function returnAtTrailerRear(player, vehicle, area)
+    local position = vehicle:areaPositionWorld4PlayerInteract(area)
+    if not position then return false end
+    local x, y, z = math.floor(position:getX()), math.floor(position:getY()), math.floor(vehicle:getZ())
+    local rear = getSquare(x, y, z)
+    if not rear then return nil end -- The trailer can load before its exterior squares.
+    if safeTrailerSquare(rear) then
+        player:teleportTo(x, y, z)
+        return true
+    end
+    local waitingForSquare = false
+    for _, offset in ipairs(rearExitNeighbors) do
+        local nx, ny = x + offset[1], y + offset[2]
+        local square = getSquare(nx, ny, z)
+        if not square then
+            waitingForSquare = true
+        elseif safeTrailerSquare(square) and not rear:isBlockedTo(square) then
+            player:teleportTo(nx, ny, z)
+            return true
+        end
+    end
+    if waitingForSquare then return nil end
+    return false
+end
+
 local function returnBesideVehicle(player, vehicle)
     -- Boats and moving vehicles need a seat; do not place a player into water/traffic.
     if math.abs(vehicle:getCurrentSpeedKmHour()) >= stationaryThreshold then return false end
@@ -492,6 +524,10 @@ end
 local exitCleanups = {}
 local lastReturnTokens = {}
 
+local function finiteReturnCoordinate(value)
+    return type(value) == "number" and value == value and math.abs(value) < math.huge
+end
+
 --- Handle the player leaving an interior
 serverCommandHandlers.serverLeaveInterior = function(player, arguments)
     local token = arguments.returnToken
@@ -500,6 +536,12 @@ serverCommandHandlers.serverLeaveInterior = function(player, arguments)
     lastReturnTokens[player] = token
     if entryCleanups[player] then entryCleanups[player]() end
     if exitCleanups[player] then exitCleanups[player]() end
+    if not finiteReturnCoordinate(arguments.x) or not finiteReturnCoordinate(arguments.y) or
+            not finiteReturnCoordinate(arguments.z) then
+        print("[RVInteriorRepair] The room has no valid saved vehicle return position.")
+        player:Say(getText("UI_rvInteriorReturnPositionMissing"))
+        return
+    end
     clearTransitionLoot(player)
     NomadWheelsAPI._transition("exiting", player, arguments)
     player:teleportTo(arguments.x, arguments.y, arguments.z)
@@ -582,7 +624,11 @@ serverCommandHandlers.serverLeaveInterior = function(player, arguments)
                 local placed = false
                 if RVInterior.canEnterFromBackList[vehicleName] and
                         math.abs(vehicle:getCurrentSpeedKmHour()) < stationaryThreshold then
-                    local partArea = vehicle:getScript():getAreaById("TruckBed")
+                    local script = vehicle:getScript()
+                    local partArea = script:getAreaById("TruckBed")
+                    if not arguments.isBoat and partArea and script:getPassengerCount() == 0 then
+                        return returnAtTrailerRear(player, vehicle, partArea)
+                    end
                     local trunkX, trunkY
                     if partArea then
                         local pos = vehicle:areaPositionWorld(partArea)
@@ -603,8 +649,13 @@ serverCommandHandlers.serverLeaveInterior = function(player, arguments)
             return true
         end
         local ok, placed = pcall(placeReturningPlayer)
-        if not ok then print("RVInterior WARNING: return placement failed: " .. tostring(placed)) end
-        if not ok or not placed then recoverInside(); return end
+        if not ok then
+            print("RVInterior WARNING: return placement failed: " .. tostring(placed))
+            recoverInside()
+            return
+        end
+        if placed == nil then return end
+        if not placed then recoverInside(); return end
         cleanupExit()
         sendClientCommand(player, "RVInterior", "clientFinishExitInterior",
                 { vehicleId = vehicle:getId(), returnToken = arguments.returnToken })
