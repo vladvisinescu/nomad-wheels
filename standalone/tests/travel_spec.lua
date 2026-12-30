@@ -162,6 +162,30 @@ assert(phases[#phases]=="exit_recovered" and not hooks.tick)
 assert(api.requestExit(p,api.getExitEligibility(p)))
 hooks.tick()
 assert(z==0 and not hooks.tick)
+-- A step while the landing tile finishes loading must still respect walls.
+for _,wall in ipairs({true,false}) do
+    assert(api.requestEnter(p,api.getEntryEligibility(p)))
+    hooks.tick()
+    assert(api.requestExit(p,api.getExitEligibility(p)))
+    local gx,gy=math.floor(x),math.floor(y)
+    local origin={getRoom=nilValue,isSomethingTo=fixed(wall),isBlockedTo=no}
+    getCell=fixed({getGridSquare=function(_,cx,cy,cz)
+        if cx==gx and cy==gy and cz==0 then return origin end
+    end})
+    blocked=true
+    hooks.tick()
+    blocked=false
+    y=y-1
+    now=now+250 hooks.tick()
+    if wall then
+        assert(hooks.tick and actorData.nomadTransit,"Accepted the far side of a wall")
+        y=y+1
+        hooks.tick()
+    end
+    assert(z==0 and not hooks.tick and not actorData.nomadTransit,"Missed a clear step during landing retry")
+    y=gy+0.5
+    getCell=fixed({getGridSquare=nilValue})
+end
 -- A captured wheel is intentionally not displayed, but must keep native slices.
 seatVehicle,seat=vehicle,p
 seatBlocked=true assert(not api.getEntryEligibility(p)) seatBlocked=false
@@ -222,6 +246,23 @@ assert(api.requestExit(p,api.getExitEligibility(p)))
 hooks.tick()
 assert(z==0 and math.abs(charge-0.62)<0.0001 and paid.spent==0)
 getCell=fixed({getGridSquare=nilValue})
+-- A completed landing must survive walking while the parking chunk loads.
+assert(api.requestEnter(p,api.getEntryEligibility(p)))
+hooks.tick()
+assert(api.requestExit(p,api.getExitEligibility(p)))
+hooks.tick()
+assert(z==0 and hooks.tick and not actorData.nomadTransit)
+local returnY=y
+y=y-1
+getVehicleById=fixed(vehicle)
+now=now+250 hooks.tick()
+if hooks.tick then now=now+12000 hooks.tick() end
+assert(z==0 and y==returnY-1 and not hooks.tick and phases[#phases]=="exited",
+    "Walking while the van loaded sent a successful exit back inside")
+assert(not actorData.nomadTransit)
+y=returnY
+getVehicleById=fixed(impostor)
+print("Moving after landing while the parked van loads passed")
 -- No vehicle at the old location. Bound the wait and retain the outstanding debit.
 assert(api.requestEnter(p,api.getEntryEligibility(p)))
 hooks.tick()
@@ -229,7 +270,11 @@ local unpaid=rooms.find(book,owner.name,1).power
 unpaid.spent=0.02
 assert(api.requestExit(p,api.getExitEligibility(p)))
 hooks.tick() assert(hooks.tick)
+local returnX=x
+x=x+5
 now=now+3100 hooks.tick()
+assert(not actorData.nomadTransit and x==returnX+5)
+x=returnX
 assert(not hooks.tick and unpaid.spent==0.02 and z==0)
 getVehicleById=fixed(vehicle)
 assert(api.requestEnter(p,api.getEntryEligibility(p)))

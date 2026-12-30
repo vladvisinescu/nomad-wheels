@@ -98,31 +98,32 @@ end
 local function place(t)
     t.player:teleportTo(t.goal.x,t.goal.y,t.goal.z)
 end
-local function ready(t)
+local function landingReady(t)
     local square=t.player:getCurrentSquare()
     local goal=t.goal
-    if not square or square:getX()~=math.floor(goal.x) or square:getY()~=math.floor(goal.y)
-        or square:getZ()~=goal.z then return false end
+    if not square or square:getZ()~=goal.z then return false end
     local interior=goal.z==-1
+    local gx,gy=math.floor(goal.x),math.floor(goal.y)
+    local distance=math.abs(square:getX()-gx)+math.abs(square:getY()-gy)
+    if distance>0 then
+        -- A single step can precede the first usable frame. Accept only the
+        -- actual clear tile, with a direct unobstructed edge from the goal.
+        if interior or distance~=1 then return false end
+        local origin=getCell():getGridSquare(gx,gy,goal.z)
+        if not origin or origin:getRoom()~=square:getRoom()
+            or origin:isSomethingTo(square) or origin:isBlockedTo(square) then return false end
+    end
     if interior then
         local plan,slot=rooms.locate(goal.x,goal.y,goal.z)
         local room=square:getRoom()
         if plan~=t.plan or slot~=t.state.interiorInstance or not room or room:getName()~=plan.room then
             return false
         end
-    elseif not t.checkedParking then
-        local now=getTimestampMs()
-        if t.nextCheck and now<t.nextCheck then return false end
-        t.nextCheck=now+200
-        t.vehicle=parked(t)
-        -- Don't strand someone when a vehicle was removed while they were inside.
-        if not t.vehicle and now<t.untilMs-9000 then return false end
-        t.checkedParking=true
     end
     local now=getTimestampMs()
     if t.nextLanding and now<t.nextLanding then return false end
     local tile,reason=access.landing(square,t.player,interior and t.plan or nil)
-    if not tile or (t.adjusted and tile~=square) then
+    if not tile or ((t.adjusted or distance>0) and tile~=square) then
         -- A loaded vehicle can precede usable ground. Retry briefly without
         -- extending the travel deadline or chaining further relocations.
         if not interior then
@@ -145,6 +146,31 @@ local function ready(t)
     end
     return true
 end
+
+local function ready(t)
+    if not t.landed then
+        local landed,why=landingReady(t)
+        if not landed or t.goal.z==-1 then return landed,why end
+        -- Arrival is complete. Walking while the van streams in must never
+        -- invalidate it, including on a reload during the battery lookup.
+        t.landed=true
+        t.player:getModData().nomadTransit=nil
+    end
+    local now=getTimestampMs()
+    local deadline=t.untilMs-9000
+    if t.nextCheck and now<t.nextCheck and now<deadline then return false end
+    t.nextCheck=now+200
+    local ok,vehicle=pcall(parked,t)
+    if ok then
+        t.vehicle=vehicle
+    elseif not t.lookupWarned then
+        print("[NomadWheels] Parking lookup failed after landing: " .. tostring(vehicle))
+        t.lookupWarned=true
+    end
+    -- A missing vehicle leaves the battery debit for the next entry.
+    return t.vehicle~=nil or now>=deadline
+end
+
 local tick
 local function detach()
     if pending then Events.OnTick.Remove(tick) end
@@ -170,7 +196,7 @@ local function recover(t,why)
     print("[NomadWheels] Travel interrupted " .. tostring(why))
     if not t.recover then
         t.recover,t.goal,t.untilMs=true,t.from,getTimestampMs()+12000
-        t.adjusted,t.checkedParking,t.nextCheck,t.vehicle=nil,nil,nil,nil
+        t.adjusted,t.landed,t.nextCheck,t.vehicle=nil,nil,nil,nil
         t.nextLanding,t.retryUntil=nil,nil
         t.player:getModData().nomadTransit.recover=true
         if pcall(place,t) then return end
