@@ -68,31 +68,48 @@ function Access.check(vehicle,player,dismountedSeat)
     return route(vehicle,player)
 end
 
-local function clear(square, player)
-    if not square:TreatAsSolidFloor() or not square:isFree(false) or square:getFire()
-        or square:isWaterSquare() or square:getVehicleContainer() then return false end
+-- Only dynamic obstructions can have clear ground immediately beyond them.
+local function obstruction(square,player)
+    if not square:TreatAsSolidFloor() then return "floor" end
+    if square:getFire() then return "fire" end
+    if square:isWaterSquare() then return "water" end
+    if square:getVehicleContainer() then return "vehicle" end
+    if not square:isFree(false) then return "solid" end
     local all = square:getMovingObjects()
     for i=0,all:size()-1 do
-        if all:get(i) ~= player then return false end
+        if all:get(i) ~= player then return "occupied" end
     end
-    return true
 end
 local steps = {{0,-1},{1,0},{0,1},{-1,0}}
--- Only relocate to the same room or a neighbouring tile on the same side of a wall.
 function Access.landing(square,player,plan)
-    local function valid(tile)
-        if not tile then return false end
-        if plan then
-            local room = tile:getRoom()
-            if not room or room:getName() ~= plan.room then return false end
+    local room=square:getRoom()
+    if plan and (not room or room:getName()~=plan.room) then return nil,"room" end
+    local why=obstruction(square,player)
+    if not why then return square end
+    -- Breadth first, nearest clear tile first. Limit interior corrections to
+    -- one step. Outside, check at most 40 neighbours, never crossing a wall.
+    local limit=plan and 1 or 4
+    local queue={{tile=square,depth=0}}
+    local seen={[square]=true}
+    local cell=getCell()
+    local head=1
+    while head<=#queue do
+        local node=queue[head]
+        head=head+1
+        local from=node.tile
+        for _,step in ipairs(steps) do
+            local tile=cell:getGridSquare(from:getX()+step[1],from:getY()+step[2],from:getZ())
+            if tile and not seen[tile] and tile:getRoom()==room
+                and not from:isSomethingTo(tile) and not from:isBlockedTo(tile) then
+                seen[tile]=true
+                local reason=obstruction(tile,player)
+                if not reason then return tile,why end
+                if node.depth+1<limit and (reason=="vehicle" or reason=="occupied") then
+                    queue[#queue+1]={tile=tile,depth=node.depth+1}
+                end
+            end
         end
-        return clear(tile,player)
     end
-    if valid(square) then return square end
-    for _,step in ipairs(steps) do
-        local other = getCell():getGridSquare(square:getX()+step[1],square:getY()+step[2],square:getZ())
-        if valid(other) and square:getRoom()==other:getRoom()
-            and not square:isSomethingTo(other) and not square:isBlockedTo(other) then return other end
-    end
+    return nil,why
 end
 return Access

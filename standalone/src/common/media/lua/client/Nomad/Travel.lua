@@ -119,10 +119,25 @@ local function ready(t)
         if not t.vehicle and now<t.untilMs-9000 then return false end
         t.checkedParking=true
     end
-    local tile=access.landing(square,t.player,interior and t.plan or nil)
-    if not tile then return false,"blocked" end
+    local now=getTimestampMs()
+    if t.nextLanding and now<t.nextLanding then return false end
+    local tile,reason=access.landing(square,t.player,interior and t.plan or nil)
+    if not tile or (t.adjusted and tile~=square) then
+        -- A loaded vehicle can precede usable ground. Retry briefly without
+        -- extending the travel deadline or chaining further relocations.
+        if not interior then
+            t.retryUntil=t.retryUntil or now+1000
+            if now<t.retryUntil then
+                t.nextLanding=now+200
+                return false
+            end
+        end
+        return false,"blocked (" .. tostring(reason) .. ") at " ..
+            square:getX() .. "," .. square:getY() .. "," .. square:getZ()
+    end
     if tile~=square then
-        if t.adjusted then return false,"blocked" end
+        print("[NomadWheels] Landing adjusted (" .. tostring(reason) .. ") from " ..
+            square:getX() .. "," .. square:getY() .. " to " .. tile:getX() .. "," .. tile:getY())
         t.adjusted=true
         t.goal={x=tile:getX()+0.5,y=tile:getY()+0.5,z=goal.z}
         place(t)
@@ -156,6 +171,7 @@ local function recover(t,why)
     if not t.recover then
         t.recover,t.goal,t.untilMs=true,t.from,getTimestampMs()+12000
         t.adjusted,t.checkedParking,t.nextCheck,t.vehicle=nil,nil,nil,nil
+        t.nextLanding,t.retryUntil=nil,nil
         t.player:getModData().nomadTransit.recover=true
         if pcall(place,t) then return end
     end

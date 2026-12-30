@@ -194,9 +194,19 @@ for _,fn in ipairs(hooks) do fn() end
 assert(y==13827.5 and api.getExitEligibility(p) and not hooks.tick)
 blocked=true
 assert(api.requestExit(p,api.getExitEligibility(p)))
-hooks.tick() hooks.tick()
+hooks.tick()
+assert(z==0 and hooks.tick,"First blocked frame returned the player to the interior")
+now=now+1200 hooks.tick() hooks.tick()
 assert(z==-1 and y==13827.5 and not hooks.tick)
+-- A partly loaded exterior becomes usable without another manual attempt.
+assert(api.requestExit(p,api.getExitEligibility(p)))
+hooks.tick()
 blocked=false
+now=now+250 hooks.tick()
+assert(z==0 and not hooks.tick and phases[#phases]=="exited")
+assert(api.requestEnter(p,api.getEntryEligibility(p)))
+hooks.tick()
+assert(z==-1 and not hooks.tick)
 -- Recycled ID, same model, another slot. Find the original ticket at the car instead.
 local impostor=setmetatable({getModData=fixed({})},{__index=vehicle})
 local owner=rooms.family(room.vehicleName)
